@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent, deadline-bounded qualification of the real stdio executable.
 
-Run with a built maintenance-SDK executable; this harness does not build or install it.
+Run with a built routeobjects-mcp executable. This harness does not build or install it.
 """
 
 # Copyright (c) 2026 Craig A. Munro
@@ -9,6 +9,7 @@ Run with a built maintenance-SDK executable; this harness does not build or inst
 
 import argparse
 import copy
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -752,49 +753,56 @@ class StdioContracts(unittest.TestCase):
                         os.close(output)
                     os.close(drain)
 
+    @contextmanager
+    def blocked_tool_response(self):
+        # Finish initialization before creating measured backpressure. An undrained
+        # pipe at EAGAIN and a completed tool call establish the stalled reply.
+        drain, output = os.pipe()
+        try:
+            with MCPProcess(stdout_fd=output) as client:
+                client.wait_for_log("server_started")
+                client.send(request(1, "initialize", {
+                    "protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "stdout-pressure", "version": "1"},
+                }))
+                # Drain only the initialization response, then deliberately keep stdout full.
+                response = bytearray()
+                deadline = time.monotonic() + DEADLINE
+                while not response.endswith(b"\n"):
+                    ready, _, _ = select.select([drain], [], [], max(0, deadline - time.monotonic()))
+                    self.assertTrue(ready, "Initialization did not complete before pressure")
+                    chunk = os.read(drain, 4096)
+                    self.assertTrue(chunk, "Stdout closed during initialization")
+                    response.extend(chunk)
+                    self.assertLess(len(response), 65536)
+                self.assertIn("result", json.loads(response))
+                client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                filled = self.fill_pipe(output)
+                os.close(output)
+                output = None
+                client.send(tool_request(2))
+                client.wait_for_log("tool_completed")
+                yield client
+            captured = bytearray()
+            while chunk := os.read(drain, 4096):
+                captured.extend(chunk)
+            self.assertEqual(captured, b"x" * filled, "Stdout must remain full throughout shutdown")
+        finally:
+            if output is not None:
+                os.close(output)
+            os.close(drain)
+
     def test_termination_signals_with_stdout_pressure(self):
         for number in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(signal=number):
-                drain, output = os.pipe()
-                try:
-                    with MCPProcess(stdout_fd=output) as client:
-                        client.wait_for_log("server_started")
-                        client.send(request(1, "initialize", {
-                            "protocolVersion": "2025-11-25", "capabilities": {},
-                            "clientInfo": {"name": "signal-pressure", "version": "1"},
-                        }))
-                        # Drain only the initialization response, then deliberately keep stdout full.
-                        response = bytearray()
-                        deadline = time.monotonic() + DEADLINE
-                        while not response.endswith(b"\n"):
-                            ready, _, _ = select.select([drain], [], [], max(0, deadline - time.monotonic()))
-                            self.assertTrue(ready, "Initialization did not complete before pressure")
-                            chunk = os.read(drain, 4096)
-                            self.assertTrue(chunk, "Stdout closed during initialization")
-                            response.extend(chunk)
-                            self.assertLess(len(response), 65536)
-                        self.assertIn("result", json.loads(response))
-                        client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-                        filled = self.fill_pipe(output)
-                        os.close(output)
-                        output = None
-                        client.send(tool_request(2))
-                        client.wait_for_log("tool_completed")
-                        client.process.send_signal(number)
-                        status = client.process.wait(timeout=DEADLINE)
-                        # Retiring an active transport write may report a transport failure.
-                        self.assertIn(status, (0, 1), "Signal shutdown must not abort or hit the process deadline")
-                        client.wait_for_exit(expected=status)
-                        events = {json.loads(line)["event"] for line in client.stderr.splitlines()}
-                        self.assertIn("server_stopped" if status == 0 else "transport_failed", events)
-                    captured = bytearray()
-                    while chunk := os.read(drain, 4096):
-                        captured.extend(chunk)
-                    self.assertEqual(captured, b"x" * filled, "Stdout must remain full throughout shutdown")
-                finally:
-                    if output is not None:
-                        os.close(output)
-                    os.close(drain)
+                with self.blocked_tool_response() as client:
+                    client.process.send_signal(number)
+                    status = client.process.wait(timeout=DEADLINE)
+                    # Retiring an active transport write may report a transport failure.
+                    self.assertIn(status, (0, 1), "Signal shutdown must not abort or hit the process deadline")
+                    client.wait_for_exit(expected=status)
+                    events = {json.loads(line)["event"] for line in client.stderr.splitlines()}
+                    self.assertIn("server_stopped" if status == 0 else "transport_failed", events)
 
     def test_stderr_json_is_separate_and_omits_literal_inputs(self):
         with MCPProcess() as client:
@@ -845,18 +853,10 @@ class StdioContracts(unittest.TestCase):
             os.close(drain)
 
     def test_stdout_backpressure_has_a_bounded_failure(self):
-        process = subprocess.Popen([str(BINARY), "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-        try:
-            initialization = request(1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "blocked-reader", "version": "1"}})
-            frames = [initialization, {"jsonrpc": "2.0", "method": "notifications/initialized"}]
-            frames.extend(request(i, "tools/list") for i in range(10, 30))
-            process.stdin.write(b"".join(encoded(frame) for frame in frames))
-            # CHANGE: Deliberately do not drain stdout; communicate() here would invalidate the backpressure test.
-            self.assertNotEqual(process.wait(timeout=DEADLINE), 0)
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.communicate(timeout=DEADLINE)
+        with self.blocked_tool_response() as client:
+            client.wait_for_exit(expected=1)
+            events = {json.loads(line)["event"] for line in client.stderr.splitlines()}
+            self.assertIn("transport_failed", events)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,11 @@ import sys
 import tempfile
 import unittest
 
+if __package__:
+    from .test_sdk_selection import write_python_tool
+else:
+    from test_sdk_selection import write_python_tool
+
 
 PROJECT = Path(__file__).resolve().parents[2]
 BASE = 'a' * 40
@@ -37,8 +42,7 @@ class ReviewBundleTests(unittest.TestCase):
         shutil.copy2(PROJECT / 'Scripts/make-review-bundle.py', self.script)
         self.real_git = shutil.which('git')
         self.env = dict(os.environ, PATH=str(self.tools) + os.pathsep + os.environ['PATH'])
-        git = self.tools / 'git'
-        git.write_text('#!' + sys.executable + '\n' + '''
+        write_python_tool(self.tools / 'git', '''
 import hashlib, json, pathlib, sys
 args=sys.argv[1:]; assert args[0]=='-C'; repo=pathlib.Path(args[1]); command=args[2:]
 state=json.loads((repo/'.fixture-git.json').read_text())
@@ -63,7 +67,6 @@ if command[:2]==['cat-file','blob']:
             sys.stdout.write(entry['content']); raise SystemExit(0)
 raise SystemExit('Unpermitted Git operation: '+repr(command))
 ''')
-        git.chmod(0o755)
         self.consumer = self.workspace / 'routeobjects-mcp'
         self.sdk = self.workspace / 'swift-sdk'
         for repo, head in [(self.consumer, None), (self.sdk, BASE)]:

@@ -14,7 +14,31 @@ import tarfile
 import tempfile
 
 from pilot_provenance import ProvenanceError, receipt_path, require, sha256, validate_receipt
-from sdk_selection import load_selection, selection_mode, verify_sdk
+from sdk_selection import checkout_paths, copy_dependency_licenses, load_selection, verify_sdk
+
+# The opt-in NetClaw installer bounds the extracted executable, independently of compression.
+NETCLAW_MAX_BYTES = 64 * 1024 * 1024
+
+
+def portable_member(member):
+    """Keep builder accounts and restrictive local umasks out of the distribution."""
+    require(member.isdir() or member.isfile(), 'Archive members must be directories or regular files.')
+    member.uid = member.gid = 0
+    member.uname = member.gname = ''
+    member.mode = 0o755 if member.isdir() or member.name.endswith('/bin/routeobjects-mcp') else 0o644
+    return member
+
+
+def verify_notices(directory):
+    require(directory.is_dir() and not directory.is_symlink(), 'Missing third-party notices.')
+    files = sorted(directory.iterdir())
+    manifest = directory / 'SHA256SUMS'
+    require(manifest in files and len(files) > 1 and all(
+        path.is_file() and not path.is_symlink() for path in files), 'Invalid third-party notice inventory.')
+    expected = ''.join(f'{sha256(path)}  {path.name}\n' for path in files if path != manifest)
+    require(manifest.read_bytes() == expected.encode(), 'Third-party notices differ from SHA256SUMS.')
+    return sha256(manifest)
+
 
 root = pathlib.Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser()
@@ -24,8 +48,12 @@ p.add_argument('--sdk-path', type=pathlib.Path)
 p.add_argument('--platform', required=True, choices=['macos-arm64','macos-x86_64','linux-arm64','linux-x86_64'])
 p.add_argument('--execution', required=True, choices=['native','emulated','not-run'])
 p.add_argument('--output', type=pathlib.Path, default=root / 'artifacts')
+p.add_argument('--netclaw', action='store_true', help='Require the extracted binary to fit the 64 MiB NetClaw importer.')
 a = p.parse_args()
 binary = a.binary.resolve(strict=True)
+if a.netclaw and not 0 < binary.stat().st_size <= NETCLAW_MAX_BYTES:
+    p.error(f'NetClaw requires a 1–{NETCLAW_MAX_BYTES} byte executable, got {binary.stat().st_size} bytes.')
+notices_digest = verify_notices(root / 'ThirdPartyNotices')
 selection = load_selection(root)
 # CHANGE: Pinned archives must use the selected immutable checkout, never a sibling development edit.
 sdk = verify_sdk(root, selection, a.sdk_path)
@@ -53,8 +81,9 @@ manifest = {
     'target':a.platform, 'executionEvidence':a.execution, 'sourceSHA256':build_inputs['application']['sourceSHA256'],
     'lockfileSHA256':build_inputs['application']['lockfileSHA256'],
     'buildHost':receipt['build']['host'], 'swift':receipt['build']['swift'], 'build':receipt['build'],
+    'noticesManifestSHA256': notices_digest, 'binaryBytes': binary.stat().st_size,
     'binarySHA256':receipt['binary']['sha256'], 'binaryFormat':file_description,
-    'sdk':{'baseline':selection['baseline']['version'], **build_inputs['sdk']},
+    'sdk':{'baseline':selection['release']['version'], **build_inputs['sdk']},
     'dependencies':build_inputs['dependencies'], 'buildReceiptSHA256':receipt_digest,
 }
 with tempfile.TemporaryDirectory(prefix='cidr-archive-') as temporary:
@@ -70,20 +99,32 @@ with tempfile.TemporaryDirectory(prefix='cidr-archive-') as temporary:
         shutil.copy2(root / filename, destination / filename)
     shutil.copytree(root / 'Docs', destination / 'Docs')
     shutil.copytree(root / 'ThirdPartyNotices', destination / 'ThirdPartyNotices')
+    require(verify_notices(destination / 'ThirdPartyNotices') == notices_digest,
+            'Third-party notices changed while preparing the archive.')
     (destination / 'BUILD-INFO.json').write_text(json.dumps(manifest,indent=2)+'\n')
     licenses = destination / 'ThirdPartyLicenses'
     licenses.mkdir()
+    sources = checkout_paths(root / '.build', {pin['identity']: pin for pin in build_inputs['dependencies']})
     for pin in build_inputs['dependencies']:
-        source = sdk if pin['identity'] == 'swift-sdk' else root / '.build/checkouts' / pin['identity']
-        matches = sorted(path for path in source.glob('*') if path.is_file() and (path.name.lower().startswith('license') or path.name.lower().startswith('notice')))
-        require(matches, f'Missing license for {pin["identity"]}')
-        target = licenses / pin['identity']; target.mkdir()
-        for path in matches: shutil.copy2(path, target / path.name)
+        copy_dependency_licenses(sources[pin['identity']], pin['state']['revision'], licenses / pin['identity'])
     require(sha256(destination / 'Package.resolved') == build_inputs['application']['lockfileSHA256'], 'Dependency lock changed while preparing the archive.')
     require(sha256(destination / 'SDKSelection.json') == build_inputs['application']['sdkSelectionSHA256'], 'SDK selection changed while preparing the archive.')
     validate_receipt(receipt_file, binary, root, sdk, a.platform)
-    with tarfile.open(archive, 'w:gz') as tar:
-        tar.add(destination, arcname=name)
+    require(verify_sdk(root, selection, a.sdk_path) == sdk, 'Dependency checkout changed during packaging.')
+    # Check the actual tar member before making the final archive visible.
+    with tempfile.TemporaryDirectory(dir=a.output) as staging:
+        pending = pathlib.Path(staging) / archive.name
+        with tarfile.open(pending, 'w:gz') as tar:
+            tar.add(destination, arcname=name, filter=portable_member)
+        with tarfile.open(pending, 'r:gz') as tar:
+            member = tar.getmember(name + '/bin/routeobjects-mcp')
+            require(member.isfile() and member.size == manifest['binaryBytes'], 'Archived binary size changed.')
+            if a.netclaw:
+                require(0 < member.size <= NETCLAW_MAX_BYTES, 'Archived executable exceeds the NetClaw limit.')
+            with tar.extractfile(member) as stream:
+                require(hashlib.sha256(stream.read()).hexdigest() == manifest['binarySHA256'],
+                        'Archived binary differs from the build receipt.')
+        pending.rename(archive)
 checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
 (archive.parent / (archive.name + '.sha256')).write_text(f'{checksum}  {archive.name}\n')
 print(json.dumps({'archive':str(archive),'sha256':checksum,'releaseReady':False},indent=2))

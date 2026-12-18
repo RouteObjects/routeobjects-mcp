@@ -1,6 +1,16 @@
 # NetClaw opt-in integration
 
-The experimental local fork uses upstream baseline `a57566f8ced1d2673b01b661000bef0ec0087fd6`, branch `experiment/swift-cidr-mcp`. Its previous local `main` is preserved at `4d791a364989405a98ac52bec91a9530cf4317b4`. There is no maintainer-approved numbered specification or published contribution yet.
+The current integration target is [NetClaw v2.1.11](https://github.com/automateyournetwork/netclaw/tree/9e916aadd200c5c4e582209bcf653d989b164ae5) with the opt-in RouteObjects integration applied locally. Use the SHA-256 of the exact executable you built. A previous pilot checksum cannot authorize a rebuilt server. See [SDK 1.0 migration](Swift-SDK-1.0.md) for the protocol and qualification boundaries.
+
+## Protocol and package compatibility
+
+NetClaw's [FastMCP compatibility guide](https://github.com/automateyournetwork/netclaw/blob/v2.1.11/docs/FASTMCP-UPGRADE.md) describes July and legacy support. In local v2.1.11 checks the helper requested 2024-11-05 and OpenClaw 2026.7.1-2 negotiated 2025-11-25. Exercise 2026-07-28 separately with a modern client. The adapter preserves the complete JSON text and structured results for all four tools.
+
+For NetClaw distribution pass `--netclaw` to `Scripts/archive-pilot.py`. The integration enforces a 64 MiB limit on the **extracted executable**. Use its SHA-256 for the import. The archive checksum covers the download. Always test the extracted binary on the intended platform, including installation, recovery and tool calls.
+
+## Historical fork and verification
+
+The original experimental local fork used upstream baseline `a57566f8ced1d2673b01b661000bef0ec0087fd6`, branch `experiment/swift-cidr-mcp`. Its previous local `main` is preserved at `4d791a364989405a98ac52bec91a9530cf4317b4`. There is no maintainer-approved numbered specification or published contribution yet.
 
 Identifiers are component `routeobjects`, MCP server `routeobjects-mcp`, and executable override `ROUTEOBJECTS_MCP_BIN`. The existing `subnet-calc` component remains available; curated minimal/recommended/vendor/lab defaults and protected Hermes policy are unchanged. The `full` profile also retains its upstream membership; the experiment requires explicit component selection.
 

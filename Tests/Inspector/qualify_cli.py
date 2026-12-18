@@ -41,7 +41,7 @@ def main():
     env = environment(output, node)
     launcher = package / 'clients/launcher/build/index.js'
     results = []
-    for era in ('legacy', 'auto'):
+    for era in ('legacy', 'auto', 'modern'):
         cases = [('list', ['--method', 'tools/list', '--strict'], 0),
                  ('context', ['--method', 'tools/call', '--tool-name', 'cidr_inspect',
                               '--tool-args-json', '{"kind":"address_with_prefix","value":"192.0.2.129/24"}'], 0),
@@ -99,14 +99,6 @@ def main():
                 if expected == 0:
                     assert result.get('isError', False) is False and data['error'] is None
             results.append({'case': stem, 'status': 'PASS', 'exit': completed.returncode})
-    completed = subprocess.run([str(node), str(launcher), '--cli', '--config', str(config),
-                               '--server', 'routeobjects-modern', '--format', 'json', '--method', 'tools/list'],
-                              env=env, capture_output=True, text=True, timeout=25)
-    (output / 'cli-modern-list.stdout.json').write_text(completed.stdout)
-    (output / 'cli-modern-list.stderr.txt').write_text(completed.stderr)
-    assert completed.returncode == 1 and 'Version negotiation failed' in completed.stderr
-    assert '2026-07-28' in completed.stderr and 'server/discover' in completed.stderr
-    results.append({'case': 'cli-modern-list', 'status': 'EXPECTED_INCOMPATIBILITY', 'exit': 1})
     summary = {'inspectorVersion': json.loads((package / 'package.json').read_text())['version'],
                'nodeVersion': subprocess.check_output([str(node), '--version'], text=True).strip(),
                'binarySHA256': hashlib.sha256(binary.read_bytes()).hexdigest(), 'results': results}

@@ -29,21 +29,21 @@ def source_digest(root):
 
 
 def inputs(root, sdk):
-    from sdk_selection import load_selection, selection_mode
+    from sdk_selection import load_selection
     selection = load_selection(root)
-    mode = selection_mode(selection)
     lock = root / 'Package.resolved'
     pins = json.loads(lock.read_bytes())['pins']
-    require(any(pin['identity'] == 'swift-sdk' for pin in pins), 'Complete baseline lock required.')
+    require(any(pin['identity'] == 'swift-sdk' for pin in pins), 'Complete SDK lock required.')
     return {
         'application': {'sourceSHA256': source_digest(root), 'lockfileSHA256': sha256(lock),
                         'sdkSelectionSHA256': sha256(root / 'SDKSelection.json')},
         'sdk': {
-            'baseRevision': selection['baseline']['revision'],
+            'baseRevision': selection['release']['revision'],
             'revision': subprocess.check_output(['git', '-C', str(sdk), 'rev-parse', 'HEAD'], text=True).strip(),
-            'repositoryURL': selection['maintenance']['repositoryURL'],
-            'selectionMode': mode,
-            'uncommittedMaintenancePatch': mode == 'development',
+            'repositoryURL': selection['release']['repositoryURL'],
+            'version': selection['release']['version'],
+            'selectionMode': 'pinned',
+            'uncommittedMaintenancePatch': False,
             'sourceSHA256': source_digest(sdk),
             'lockfileSHA256': sha256(sdk / 'Package.resolved'),
         },

@@ -37,7 +37,9 @@ context such as VRFs, authority and validity periods remain outside these tools.
 
 ## MCP surface
 
-The server advertises `resources` with `subscribe: false` and `listChanged: false`.
+Legacy initialization advertises `resources` with `subscribe: false` and
+`listChanged: false`. Discovery under 2026-07-28 returns `resources: {}`,
+which leaves both capabilities disabled.
 The resource is immutable for the running binary. There are no subscriptions,
 resource templates, prompts or additional calculation tools.
 
@@ -46,17 +48,21 @@ resource templates, prompts or additional calculation tools.
 {"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"routeobjects://routeobjects-mcp/guides/cips-v1"}}
 ```
 
-Send these after MCP initialization. Reads return one `text/markdown` content
-item. Listing reports its UTF-8 byte size. Unknown URIs produce JSON-RPC error
-`-32002`; malformed read parameters and unsupported pagination cursors produce
-`-32602`. `resources/templates/list` returns an empty list. Unsupported methods
-remain `-32601`. No caller-supplied URI is echoed in the not-found message.
+Use these examples after legacy initialization. For 2026-07-28, supply the
+protocol version and client capabilities in the request metadata. Each read
+returns one `text/markdown` item. Listing reports its UTF-8 byte size.
 
-The existing SDK 0.12.1 resource APIs provide this surface. No SDK patch,
-dependency or protocol upgrade is needed. The resource uses the existing request,
-batch and transport bounds. Eight ordinary-ID reads fit one legacy batch frame;
-unusually large correlation IDs remain subject to the complete-frame bound.
-The server does not truncate Markdown to fit a response.
+| Request | Legacy result | 2026-07-28 result |
+| --- | --- | --- |
+| Unknown resource URI | `-32002` | `-32602` with the requested URI in `error.data.uri` |
+| Invalid read parameters or unknown list cursor | `-32602` | `-32602` |
+| Resource template list | Empty | Empty |
+
+The error message omits the supplied URI. The adapter disables subscription
+streams in Swift SDK 1.0.0. The immutable guide never sends change events.
+The resource uses the existing request, batch and transport bounds. Eight
+ordinary-ID reads fit one legacy batch frame. Unusually large correlation IDs
+remain subject to the complete-frame bound. The server never truncates the guide.
 
 ## Client behavior and unchanged contracts
 
@@ -75,8 +81,9 @@ Inspector can browse the guide directly. A future model-driven evaluation should
 measure tool-kind selection and interpretation rather than assuming that adding
 documentation changes reasoning behavior.
 
-The resource is tested with the four existing negotiated revisions:
-2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25. Legacy revisions retain batch
-handling; the later two reject protocol batches. There is no July 2026 protocol
-conformance claim. See [CIPS verification](CIPS-Guide-Verification.md) for the
-current source build's evidence, separate from older prepared archives.
+The stdio tests cover four legacy revisions and the July 2026 request format.
+Only 2024-11-05 and 2025-03-26 accept protocol batches. The 2025-06-18,
+2025-11-25 and 2026-07-28 paths reject them. See [current verification
+instructions](Swift-SDK-1.0.md#verification) and the [historical pilot
+results](CIPS-Guide-Verification.md). These targeted tests cover the guide and
+its clients. Full MCP conformance remains a separate qualification.

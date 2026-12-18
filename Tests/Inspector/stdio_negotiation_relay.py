@@ -42,6 +42,8 @@ def main():
                 with lock:
                     assert len(requests) < 16
                     requests[json.dumps(value['id'])] = method
+            if method == 'tools/list':
+                fields['requestVersion'] = value.get('params', {}).get('_meta', {}).get('io.modelcontextprotocol/protocolVersion')
             if method == 'initialize':
                 fields['requestedProtocolVersion'] = value.get('params', {}).get('protocolVersion')
         else:
@@ -51,6 +53,8 @@ def main():
             if 'error' in value:
                 fields['errorCode'] = value['error'].get('code')
                 # CHANGE: Error prose and all argument/result bodies stay out of this negotiation record.
+            elif method == 'server/discover':
+                fields['supportedVersions'] = value.get('result', {}).get('supportedVersions', [])
             elif method == 'initialize':
                 fields['negotiatedProtocolVersion'] = value.get('result', {}).get('protocolVersion')
             elif method == 'tools/list':
