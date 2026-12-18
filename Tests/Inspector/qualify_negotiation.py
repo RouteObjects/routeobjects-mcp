@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture actual Inspector legacy negotiation and auto fallback on synthetic discovery."""
+"""Capture actual Inspector legacy handshake and stateless auto/modern discovery on synthetic discovery."""
 import argparse
 import hashlib
 import json
@@ -32,7 +32,7 @@ def main():
     output.mkdir(parents=True, exist_ok=False, mode=0o700)
     relay = Path(__file__).with_name('stdio_negotiation_relay.py').resolve()
     results = []
-    for era in ('legacy', 'auto'):
+    for era in ('legacy', 'auto', 'modern'):
         session = output / era
         session.mkdir(mode=0o700)
         events = session / 'wire'
@@ -66,25 +66,28 @@ def main():
                        for line in path.read_text().splitlines()], key=lambda event: event['monotonicNs'])
         assert not any(event['event'] in {'relay_failure', 'relay_deadline'} for event in wire)
         initialized = [event for event in wire if 'negotiatedProtocolVersion' in event]
-        assert len(initialized) == 1 and initialized[0]['negotiatedProtocolVersion'] in VERSIONS
+        probes = [event for event in wire if event.get('method') == 'server/discover']
+        if era == 'legacy':
+            assert not probes and len(initialized) == 1
+            version = initialized[0]['negotiatedProtocolVersion']
+            assert version in VERSIONS
+            ready = initialized[0]['monotonicNs']
+        else:
+            assert not any(event.get('method') in {'initialize', 'notifications/initialized'} for event in wire)
+            assert [event['event'] for event in probes] == ['request', 'response']
+            assert 'errorCode' not in probes[1] and '2026-07-28' in probes[1]['supportedVersions']
+            reads = [event for event in wire if event.get('method') == 'tools/list' and event['event'] == 'request']
+            assert len(reads) == 1 and reads[0]['requestVersion'] == '2026-07-28'
+            ready = probes[1]['monotonicNs']
+            assert ready < reads[0]['monotonicNs']
+            version = reads[0]['requestVersion']
         lists = [event for event in wire if event.get('method') == 'tools/list' and event['event'] == 'response']
         assert len(lists) == 1 and lists[0]['toolCount'] == 4
-        row = {'era': era, 'exit': process.returncode, 'negotiatedProtocolVersion': initialized[0]['negotiatedProtocolVersion'],
-               'launchToInitializationMs': (initialized[0]['monotonicNs'] - started) / 1_000_000,
+        row = {'era': era, 'exit': process.returncode, 'protocolVersion': version,
+               'launchToReadyMs': (ready - started) / 1_000_000,
                'launchToDiscoveryMs': (lists[0]['monotonicNs'] - started) / 1_000_000,
                'totalCLIElapsedMs': (ended - started) / 1_000_000,
                'stdoutBytes': len(stdout), 'stderrBytes': len(stderr), 'status': 'PASS'}
-        if era == 'auto':
-            probes = [event for event in wire if event.get('method') == 'server/discover']
-            assert len(probes) == 2 and probes[0]['event'] == 'request' and probes[1]['event'] == 'response'
-            assert 'errorCode' in probes[1]
-            fallback = next(event for event in wire if event.get('method') == 'initialize' and event['event'] == 'request')
-            assert probes[0]['monotonicNs'] < probes[1]['monotonicNs'] < fallback['monotonicNs'] < initialized[0]['monotonicNs']
-            row.update(discoveryProbeErrorCode=probes[1]['errorCode'],
-                       discoveryProbeElapsedMs=(probes[1]['monotonicNs'] - probes[0]['monotonicNs']) / 1_000_000,
-                       errorToFallbackRequestMs=(fallback['monotonicNs'] - probes[1]['monotonicNs']) / 1_000_000)
-        else:
-            assert not any(event.get('method') == 'server/discover' for event in wire)
         # CHANGE: Persist only allowlisted negotiation fields; no raw CLI logs, schemas, secrets or tool arguments.
         for event in wire:
             event['elapsedFromLaunchMs'] = (event.pop('monotonicNs') - started) / 1_000_000
@@ -92,7 +95,7 @@ def main():
         results.append(row)
     summary = {'inspectorVersion': '2.13.0', 'nodeVersion': 'v22.23.4',
                'binarySHA256': args.expected_binary_sha256, 'results': results,
-               'scope': 'Two synthetic tools/list sessions through a transparent test relay; elapsed times include relay overhead, not a performance benchmark.'}
+               'scope': 'Three synthetic tools/list sessions through a transparent test relay; elapsed times include relay overhead, not a performance benchmark.'}
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
     print(json.dumps(summary, indent=2))
 

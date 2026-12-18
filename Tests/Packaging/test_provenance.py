@@ -16,9 +16,15 @@ import tarfile
 import tempfile
 import unittest
 
+if __package__:
+    from .test_sdk_selection import prepare_checkout_fixture, write_python_tool
+else:
+    from test_sdk_selection import prepare_checkout_fixture, write_python_tool
+
 
 PROJECT = Path(__file__).resolve().parents[2]
-BASE = 'a0ae212ebf6eab5f754c3129608bc5557637e605'
+BASE = 'b91d1f08f156dafb5028e59f652b02a2ead029fa'
+UPSTREAM = 'https://github.com/modelcontextprotocol/swift-sdk.git'
 
 
 class ProvenanceTests(unittest.TestCase):
@@ -27,7 +33,7 @@ class ProvenanceTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.workspace = Path(self.temporary.name)
         self.root = self.workspace / 'routeobjects-mcp'
-        self.sdk = self.workspace / 'swift-sdk'
+        self.sdk = self.root / '.build/checkouts/swift-sdk'
         self.tools = self.workspace / 'tools'
         for path in [self.root / 'Scripts', self.root / 'Sources', self.root / 'Docs',
                      self.root / 'ThirdPartyNotices', self.root / '.build/debug', self.sdk / 'Sources', self.tools]:
@@ -38,21 +44,23 @@ class ProvenanceTests(unittest.TestCase):
             (directory / 'Package.swift').write_text('// fixture manifest\n')
             (directory / 'Sources/Entry.swift').write_text('// fixture source\n')
             (directory / 'LICENSE').write_text('Fixture license\n')
-        (self.root / 'Package.swift').write_text('let maintenanceSDKRevision: String? = nil\n')
-        (self.sdk / 'HEAD.txt').write_text(BASE)
-        pins = []
-        for identity, version in {'swift-cidr':'0.8.1', 'swift-sdk':'0.12.1', 'swift-log':'1.6.2',
-                                  'swift-system':'1.4.0', **{f'fixture-{n}':'1.0.0' for n in range(5)}}.items():
-            pins.append({'identity': identity, 'kind': 'remoteSourceControl',
-                         'location': 'https://github.com/modelcontextprotocol/swift-sdk.git' if identity == 'swift-sdk' else 'https://example.invalid/' + identity,
-                         'state': {'version': version, 'revision': BASE}})
-            checkout = self.root / '.build/checkouts' / identity
-            checkout.mkdir(parents=True)
+        (self.root / 'Package.swift').write_text(f'.package(url: "{UPSTREAM}", exact: "1.0.0"),\n')
+        shutil.copy2(PROJECT / 'Package.resolved', self.root / 'Package.resolved')
+        pins = json.loads((self.root / 'Package.resolved').read_bytes())['pins']
+        dependencies = []
+        for pin in pins:
+            identity = pin['identity']
+            subpath = 'Yams' if identity == 'yams' else identity
+            checkout = self.root / '.build/checkouts' / subpath
+            checkout.mkdir(parents=True, exist_ok=True)
             (checkout / 'LICENSE').write_text('Fixture dependency license\n')
-        (self.root / 'Package.resolved').write_text(json.dumps({'pins': pins, 'version': 3}) + '\n')
+            dependencies.append({
+                'packageRef': {k: pin[k] for k in ['identity', 'kind', 'location']},
+                'state': {'name': 'sourceControlCheckout', 'checkoutState': pin['state']},
+                'subpath': subpath,
+            })
         (self.sdk / 'Package.resolved').write_text('{"pins": [], "version": 3}\n')
-        state = {'object': {'dependencies': [{'packageRef': {'identity':'swift-sdk', 'location':'https://github.com/modelcontextprotocol/swift-sdk.git'},
-                                             'state': {'name':'edited', 'path':str(self.sdk)}}]}}
+        state = {'object': {'dependencies': dependencies}}
         (self.root / '.build/workspace-state.json').write_text(json.dumps(state))
         # CHANGE: Fixtures approve their own isolated source; production checks are not bypassed.
         sdk_digest = hashlib.sha256()
@@ -60,12 +68,11 @@ class ProvenanceTests(unittest.TestCase):
             if path.is_file():
                 sdk_digest.update(path.relative_to(self.sdk).as_posix().encode() + b'\0')
                 sdk_digest.update(path.read_bytes() + b'\0')
-        selection = {'schemaVersion': 1,
-                     'baseline': {'repositoryURL': 'https://github.com/modelcontextprotocol/swift-sdk.git',
-                                  'version': '0.12.1', 'revision': BASE},
-                     'maintenance': {'repositoryURL': 'https://github.com/RouteObjects/swift-sdk.git',
-                                     'revision': None, 'sourceSHA256': sdk_digest.hexdigest(),
-                                     'lockfileSHA256': hashlib.sha256((self.sdk / 'Package.resolved').read_bytes()).hexdigest()}}
+        selection = {'schemaVersion': 2,
+                     'release': {'repositoryURL': UPSTREAM, 'version': '1.0.0', 'revision': BASE,
+                                 'sourceSHA256': sdk_digest.hexdigest(),
+                                 'lockfileSHA256': hashlib.sha256((self.sdk / 'Package.resolved').read_bytes()).hexdigest()},
+                     'applicationLockSHA256': hashlib.sha256((self.root / 'Package.resolved').read_bytes()).hexdigest()}
         (self.root / 'SDKSelection.json').write_text(json.dumps(selection) + '\n')
         for name in ['README.md', 'CONTRACTS.md']:
             (self.root / name).write_text('Fixture documentation\n')
@@ -74,14 +81,14 @@ class ProvenanceTests(unittest.TestCase):
         self.target = f'{self.system}-{self.arch}'
         self.env = dict(os.environ, PATH=str(self.tools) + os.pathsep + os.environ['PATH'],
                         FIXTURE_ROOT=str(self.root), FIXTURE_SDK=str(self.sdk), FIXTURE_ARCH=self.arch)
-        self.write_tool('git', '''
-import os, pathlib
-sdk = pathlib.Path(os.environ['FIXTURE_SDK'])
-print((sdk / 'HEAD.txt').read_text().strip())
-''')
-        self.write_tool('file', '''
+        prepare_checkout_fixture(self.root, self.tools, pins)
+        write_python_tool(self.tools / 'file', '''
 import json, os, pathlib, sys
 root = pathlib.Path(os.environ['FIXTURE_ROOT'])
+if (root / 'mutate-license-at-copy').exists():
+    (root / '.build/checkouts/Yams/LICENSE').write_text('Replaced dependency license')
+if (root / 'mutate-source-at-copy').exists():
+    (root / '.build/checkouts/swift-cidr/Sources/Entry.swift').write_text('// Replaced source')
 if (root / 'mutate-at-copy').exists():
     with pathlib.Path(sys.argv[-1]).open('a') as output: output.write('# changed after initial validation\\n')
 if (root / 'mutate-receipt-at-copy').exists():
@@ -90,7 +97,7 @@ if (root / 'mutate-receipt-at-copy').exists():
     receipt.write_text(json.dumps(data))
 print('fixture executable ' + os.environ['FIXTURE_ARCH'])
 ''')
-        self.write_tool('swift', '''
+        write_python_tool(self.tools / 'swift', '''
 import hashlib, json, os, pathlib, sys
 root = pathlib.Path(os.environ['FIXTURE_ROOT']); sdk = pathlib.Path(os.environ['FIXTURE_SDK'])
 args = sys.argv[1:]
@@ -103,9 +110,6 @@ output = root / '.build' / configuration
 output.mkdir(parents=True, exist_ok=True)
 if '--show-bin-path' in args:
     print(output); raise SystemExit(0)
-lock = root / 'Package.resolved'; data = json.loads(lock.read_text())
-data['pins'] = [p for p in data['pins'] if p['identity'] != 'swift-sdk']
-lock.write_text(json.dumps(data))
 if (root / 'fail-build').exists(): raise SystemExit(1)
 if (root / 'drift-app').exists(): (root / 'Sources/Entry.swift').write_text('// changed during build\\n')
 if (root / 'drift-sdk').exists(): (sdk / 'Sources/Entry.swift').write_text('// changed during build\\n')
@@ -117,11 +121,6 @@ binary.chmod(0o755)
         self.binary = self.root / '.build/debug/routeobjects-mcp'
         self.receipt = self.binary.with_name(self.binary.name + '.build-receipt.json')
         self.original_lock = (self.root / 'Package.resolved').read_bytes()
-
-    def write_tool(self, name, source):
-        path = self.tools / name
-        path.write_text('#!' + sys.executable + '\n' + source)
-        path.chmod(0o755)
 
     def run_script(self, name, *arguments):
         return subprocess.run([sys.executable, str(self.root / 'Scripts' / name), *arguments],
@@ -145,28 +144,70 @@ binary.chmod(0o755)
     def test_successful_build_archive_preserves_build_time_metadata(self):
         self.build()
         receipt = json.loads(self.receipt.read_text())
-        self.assertEqual(receipt['build']['arguments'], ['build', '--skip-update', '-c', 'debug', '--product', 'routeobjects-mcp'])
+        self.assertEqual(receipt['build']['arguments'], ['build', '--force-resolved-versions', '-c', 'debug', '--product', 'routeobjects-mcp'])
         self.assertEqual(receipt['build']['compilerDefaultTarget'], {'triple': 'fixture-target'})
         self.assertEqual(receipt['inputs']['application']['lockfileSHA256'], hashlib.sha256(self.original_lock).hexdigest())
         # A different/missing compiler on the packaging host must not rewrite build provenance.
-        self.write_tool('swift', 'raise SystemExit("Packager must not invoke Swift")\n')
+        write_python_tool(self.tools / 'swift', 'raise SystemExit("Packager must not invoke Swift")\n')
         result = self.archive()
         self.assertEqual(result.returncode, 0, result.stderr)
         archive = next((self.root / 'artifacts').glob('*.tar.gz'))
         with tarfile.open(archive) as tar:
             prefix = f'routeobjects-mcp-0.1.0-pilot-{self.target}'
+            for member in tar.getmembers():
+                self.assertTrue(member.isdir() or member.isfile(), member.name)
+                self.assertEqual((member.uid, member.gid, member.uname, member.gname),
+                                 (0, 0, '', ''), member.name)
+                executable_mode = member.isdir() or member.name == prefix + '/bin/routeobjects-mcp'
+                self.assertEqual(member.mode, 0o755 if executable_mode else 0o644, member.name)
             metadata = json.load(tar.extractfile(prefix + '/BUILD-INFO.json'))
             archived_receipt = json.load(tar.extractfile(prefix + '/BUILD-RECEIPT.json'))
             executable = tar.extractfile(prefix + '/bin/routeobjects-mcp').read()
             selected = tar.extractfile(prefix + '/SDKSelection.json').read()
+            self.assertEqual(tar.extractfile(prefix + '/ThirdPartyLicenses/yams/LICENSE').read(),
+                             (self.sdk.parent / 'Yams/LICENSE').read_bytes())
         self.assertEqual(metadata['swift'], 'Swift fixture compiler 6.2')
         self.assertEqual(metadata['build'], receipt['build'])
         self.assertEqual(archived_receipt, receipt)
         self.assertEqual(metadata['binarySHA256'], hashlib.sha256(executable).hexdigest())
         self.assertFalse(metadata['releaseReady'])
-        self.assertTrue(metadata['sdk']['uncommittedMaintenancePatch'])
-        self.assertEqual(metadata['sdk']['selectionMode'], 'development')
+        self.assertFalse(metadata['sdk']['uncommittedMaintenancePatch'])
+        self.assertEqual(metadata['sdk']['selectionMode'], 'pinned')
         self.assertEqual(hashlib.sha256(selected).hexdigest(), receipt['inputs']['application']['sdkSelectionSHA256'])
+
+    def test_notice_inventory_detects_tampering_and_unlisted_files(self):
+        self.build()
+        notices = self.root / 'ThirdPartyNotices'
+        fixture = notices / 'Fixture.txt'
+        original = fixture.read_bytes()
+        fixture.write_bytes(b'changed')
+        self.assert_rejected(self.archive(), 'Third-party notices differ')
+        fixture.write_bytes(original)
+        (notices / 'unlisted').write_bytes(b'extra')
+        self.assert_rejected(self.archive(), 'Third-party notices differ')
+
+    def test_netclaw_binary_limit_counts_uncompressed_bytes(self):
+        self.build()
+        args = ('archive-pilot.py', '--binary', str(self.binary), '--platform', self.target,
+                '--execution', 'not-run', '--netclaw', '--output', str(self.root / 'artifacts'))
+        limit = 64 * 1024 * 1024
+        with self.binary.open('ab') as stream:
+            stream.truncate(limit + 1)
+        self.assert_rejected(self.run_script(*args), '67108865 bytes')
+        with self.binary.open('ab') as stream:
+            stream.truncate(limit)
+        receipt = json.loads(self.receipt.read_text())
+        receipt['binary']['sha256'] = hashlib.sha256(self.binary.read_bytes()).hexdigest()
+        self.receipt.write_text(json.dumps(receipt))
+        result = self.run_script(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(next((self.root / 'artifacts').glob('*.tar.gz'))) as tar:
+            prefix = f'routeobjects-mcp-0.1.0-pilot-{self.target}'
+            self.assertEqual(tar.getmember(prefix + '/bin/routeobjects-mcp').size, limit)
+            info = json.load(tar.extractfile(prefix + '/BUILD-INFO.json'))
+            self.assertEqual(info['binaryBytes'], limit)
+            self.assertEqual(info['noticesManifestSHA256'],
+                             hashlib.sha256(tar.extractfile(prefix + '/ThirdPartyNotices/SHA256SUMS').read()).hexdigest())
 
     def test_missing_receipt_is_rejected(self):
         self.build()
@@ -186,13 +227,47 @@ binary.chmod(0o755)
         self.receipt = self.binary.with_name(self.binary.name + '.build-receipt.json')
         receipt = json.loads(self.receipt.read_text())
         self.assertEqual(receipt['build']['arguments'], [
-            'build', '--skip-update', '-c', 'release', '--static-swift-stdlib',
+            'build', '--force-resolved-versions', '-c', 'release', '--static-swift-stdlib',
             '-Xlinker', '--strip-all', '--product', 'routeobjects-mcp'])
         self.assertEqual(receipt['postProcessing'], [])
         self.assertEqual(receipt['binary']['sha256'], hashlib.sha256(self.binary.read_bytes()).hexdigest())
         self.assertEqual((self.root / 'Package.resolved').read_bytes(), self.original_lock)
         result = self.archive(f'linux-{self.arch}')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_netclaw_size_profile_records_compiler_and_linker_options(self):
+        (self.root / 'Scripts/platform.py').write_text(
+            "def system(): return 'Linux'\n"
+            "def release(): return 'fixture'\n"
+            "def machine(): return 'x86_64'\n")
+        result = self.run_script('build-pilot.py', 'build', '--configuration', 'release',
+                                 '--static-swift-stdlib', '--linker-strip-all', '--netclaw-linux-size')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads((self.root / '.build/release/routeobjects-mcp.build-receipt.json').read_text())
+        self.assertEqual(receipt['build']['target'], 'linux-x86_64')
+        self.assertTrue(receipt['build']['staticSwiftStdlib'])
+        self.assertEqual(receipt['build']['arguments'], [
+            'build', '--force-resolved-versions', '-c', 'release', '--static-swift-stdlib',
+            '-Xlinker', '--strip-all', '-Xswiftc', '-Osize', '-Xswiftc', '-use-ld=lld',
+            '-Xswiftc', '-Xfrontend', '-Xswiftc', '-function-sections',
+            '-Xcc', '-Oz', '-Xcc', '-ffunction-sections', '-Xcc', '-fdata-sections',
+            '-Xlinker', '--gc-sections', '-Xlinker', '--icf=safe',
+            '-Xlinker', '--no-export-dynamic', '-Xlinker', '-z', '-Xlinker', 'nostart-stop-gc',
+            '-Xlinker', '-z', '-Xlinker', 'pack-relative-relocs',
+            '--product', 'routeobjects-mcp'])
+        self.assertEqual(receipt['postProcessing'], [])
+
+    def test_netclaw_size_profile_is_restricted_to_stripped_static_linux_x86_release(self):
+        for args in (['build'], ['test', '--configuration', 'release'], ['build', '--configuration', 'release'],
+                     ['build', '--configuration', 'release', '--static-swift-stdlib'],
+                     ['build', '--configuration', 'release', '--static-swift-stdlib',
+                      '--linker-strip-all', '--arch', 'arm64']):
+            with self.subTest(args=args):
+                result = self.run_script('build-pilot.py', *args, '--netclaw-linux-size')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('requires a Linux', result.stderr)
+                self.assertFalse(self.receipt.exists())
+                self.assertFalse((self.root / '.build/release/routeobjects-mcp.build-receipt.json').exists())
 
     def test_linker_stripping_rejects_unsupported_modes_before_build(self):
         for command in [ ['build'], ['test', '--configuration', 'release'] ]:
@@ -218,16 +293,16 @@ binary.chmod(0o755)
     def test_source_sdk_revision_and_lock_drift_are_rejected(self):
         self.build()
         for path in [self.root / 'Sources/Entry.swift', self.sdk / 'Sources/Entry.swift',
-                     self.root / 'Package.resolved', self.sdk / 'Package.resolved', self.sdk / 'HEAD.txt']:
+                     self.root / 'Package.resolved', self.sdk / 'Package.resolved', self.sdk / '.fixture-HEAD']:
             with self.subTest(path=path.relative_to(self.workspace)):
                 original = path.read_bytes()
                 path.write_bytes(original + b'\n')
-                if path.name == 'HEAD.txt':
+                if path.name == '.fixture-HEAD':
                     path.write_text('b' * 40)
                 reason = 'differs from the build receipt'
-                if path in [self.sdk / 'Sources/Entry.swift', self.sdk / 'Package.resolved']:
+                if path in [self.root / 'Package.resolved', self.sdk / 'Sources/Entry.swift', self.sdk / 'Package.resolved']:
                     reason = 'differs from reviewed selection'
-                elif path == self.sdk / 'HEAD.txt':
+                elif path == self.sdk / '.fixture-HEAD':
                     reason = 'HEAD differs from the selected revision'
                 self.assert_rejected(self.archive(), reason)
                 path.write_bytes(original)
@@ -267,6 +342,16 @@ binary.chmod(0o755)
         self.build()
         (self.root / 'mutate-at-copy').touch()
         self.assert_rejected(self.archive(), 'Executable changed while preparing the archive')
+
+    def test_dependency_license_change_during_packaging_is_rejected(self):
+        self.build()
+        (self.root / 'mutate-license-at-copy').touch()
+        self.assert_rejected(self.archive(), 'File differs from locked Git tree')
+
+    def test_dependency_source_change_during_packaging_is_rejected(self):
+        self.build()
+        (self.root / 'mutate-source-at-copy').touch()
+        self.assert_rejected(self.archive(), 'File differs from locked Git tree')
 
     def test_receipt_replacement_before_copy_is_rejected(self):
         self.build()

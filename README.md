@@ -5,7 +5,9 @@
 
 RouteObjects MCP provides explicit networking operations for AI agents. The initial pilot offers four local, deterministic IPv4/IPv6 tools backed by [`swift-cidr`](https://github.com/RouteObjects/swift-cidr). It keeps bare addresses, addresses carrying prefix context, and canonical networks distinct. Additional RouteObjects capabilities will be introduced through separately defined tool contracts.
 
-**Experimental 0.1.0 pilot.** The publication plan selects an experimental GitHub prerelease tagged `0.1.0` at application commit [`8595fae93803083b6146d04356b1bd02f0d8bfe0`](https://github.com/RouteObjects/routeobjects-mcp/commit/8595fae93803083b6146d04356b1bd02f0d8bfe0). Four selected native macOS/Linux archives have scoped qualification evidence. See the [pilot distribution plan](Docs/Pilot-Distribution.md) for exact artifacts, checksums, local setup and the distinction between the tagged build source and later documentation. Check the [repository releases](https://github.com/RouteObjects/routeobjects-mcp/releases) for availability; this plan does not assert that a release or its assets have been published. The complete lockfile selects the RouteObjects SDK maintenance fork at published commit [`10cb175661ab095abfc73cf293a0c79af244e61e`](https://github.com/RouteObjects/swift-sdk/commit/10cb175661ab095abfc73cf293a0c79af244e61e), based on released MCP Swift SDK **0.12.1**. `SDKSelection.json` records that immutable revision and the independently approved SDK source/lock hashes. This is a RouteObjects maintenance revision, not an official SDK release. [Published-pin verification](Docs/Publication-Preparation.md#published-sdk-pin-verification) records the actual clean-checkout results; earlier local-edit results remain historical evidence.
+**Experimental 0.1.0 pilot.** This checkout selects the [official MCP Swift SDK 1.0.0](https://github.com/modelcontextprotocol/swift-sdk/releases/tag/1.0.0) at [`b91d1f0`](https://github.com/modelcontextprotocol/swift-sdk/commit/b91d1f08f156dafb5028e59f652b02a2ead029fa). The [migration notes](Docs/Swift-SDK-1.0.md) describe stdio admission, legacy negotiation and stateless July 2026 requests. The four tools, result envelopes and offline guide retain their pilot contracts.
+
+The [previous distribution plan](Docs/Pilot-Distribution.md) and [published-pin verification](Docs/Publication-Preparation.md#published-sdk-pin-verification) cover application `8595fae`, built against the 0.12.1-based maintenance fork. Those hashes and native archive results apply only to that build. See [repository releases](https://github.com/RouteObjects/routeobjects-mcp/releases) for published artifacts.
 
 ## Tools
 
@@ -34,7 +36,7 @@ See [CIPS guide integration](Docs/CIPS-Guide.md) for examples and compatibility.
 
 ## Local development
 
-Requires Swift tools 6.2 or later, Swift language mode 6, macOS 15 or glibc Linux. Qualified Ubuntu 24.04 archives bundle the Swift runtime and require the system `libcurl.so.4` runtime (`libcurl4t64` on Ubuntu 24.04). See the [native x86-64 report](Docs/Native-Linux-X86-64-Verification.md) and [ARM64 follow-up](Docs/Qualification-Followup.md) for exact previously qualified artifact identities; later source/tooling changes do not relabel those archives. Operators provision runtime prerequisites; neither the binary nor NetClaw installs packages. Python runs the build/verification scripts; its schema validator is test-only. SwiftPM fetches the pinned SDK from the public fork. No sibling SDK checkout is required.
+Requires Swift tools 6.2.3 or later, Swift language mode 6 and macOS 15 or glibc Linux. SwiftPM fetches the official SDK. Python runs the build and verification scripts. The schema validator is test-only.
 
 ```sh
 ./Scripts/configure-pilot.sh
@@ -45,18 +47,18 @@ python3 Scripts/build-pilot.py build --configuration release
 .build/release/routeobjects-mcp --version
 ```
 
-`Scripts/verify-dependencies.py` verifies all nine dependency pins, the selected fork URL and commit, a clean SDK checkout, and the independently approved SDK source/lock hashes. Configure and build use locked resolution and reject duplicate or changed pins. Pinned mode enables the patched server automatically and rejects local SDK overrides. When migrating an earlier development workspace, remove its `ROUTEOBJECTS_MCP_SDK_PATH` environment variable and explicitly retire its SwiftPM edit, or use a fresh checkout; configuration never removes an edit automatically.
+`Scripts/verify-dependencies.py` checks the 11 dependency pins and verifies the SDK release and lockfiles against `SDKSelection.json`. Before and after compilation and during packaging it verifies each checkout's revision, clean status, file contents and Git modes. Keep generated and ignored files outside the dependency checkouts. The build requires locked resolution and rejects local SDK overrides. Use a fresh checkout with `ROUTEOBJECTS_MCP_SDK_PATH` unset. The SDK-independent `CIDRToolCore` owns calculations. `CIDRMCPAdapter` owns schemas, SDK conversion, admission, bounded stdio and session lifecycle.
 
-The reviewed SDK commit appears in both the `maintenanceSDKRevision` literal in `Package.swift` and `SDKSelection.json`, with the same exact revision and fork URL in `Package.resolved`. The verifier checks agreement before invoking Swift. Keeping the revision literal in the manifest ensures SwiftPM invalidates its manifest cache when the pin changes. The [publication preparation report](Docs/Publication-Preparation.md) distinguishes earlier fixture-tested tooling from the subsequent [published-pin verification](Docs/Publication-Preparation.md#published-sdk-pin-verification). The SDK-independent `CIDRToolCore` has no MCP dependency. `CIDRMCPAdapter` owns protocol schemas, SDK conversion, bounded stdio and lifecycle. The executable owns startup and process signals.
-
-Test-only schema validation:
+Run the independent subprocess and schema checks with the built executable.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r Tests/Compatibility/requirements.txt
+.venv/bin/python Tests/Compatibility/test_stdio.py --binary .build/release/routeobjects-mcp
+.venv/bin/python Tests/Compatibility/test_modern.py --binary .build/release/routeobjects-mcp
 ```
 
-See the [naming migration](Docs/Naming-Migration.md) for current qualification and [historical verification](Docs/Verification.md) for earlier build evidence. No July 2026 MCP conformance is claimed.
+These checks cover application behavior for four legacy protocol revisions and 2026-07-28 over stdio. The SDK's Tier 1 status applies to the SDK. This project makes no claim of independent MCP conformance certification.
 
 The [publication-review corrections](Docs/Review-Corrections.md) cover malformed
 tool parameters, mixed legacy batches, SDK startup ownership and archive provenance.
@@ -72,7 +74,7 @@ Use an absolute executable path in your MCP client:
 
 No arguments (or `--stdio`) starts the server. `--help` and `--version` are human-facing commands. In server mode stdout contains only newline-delimited JSON-RPC. Diagnostics are bounded JSON lines on stderr; ordinary logs omit raw arguments, addresses, results and SDK message text.
 
-The pilot limits arguments to 8 KiB, inbound frames to 16 KiB, complete outbound frames to 64 KiB including LF, executing requests to 4, queued requests to 8, protocol batches to 8 items and returned CIDRs to 256. A stalled writer is closed after 5 seconds without progress. Cancellation notifications remain available under request saturation. Up to 64 bounded protocol-error replies (including the active write) use a separate writer queue so an overload reply cannot block cancellation reception; exhausting this queue closes the connection. An incomplete output frame causes connection termination before any later frame can be written. A full range cover is never truncated.
+The pilot limits arguments to 8 KiB, inbound frames to 16 KiB, complete outbound frames to 64 KiB including LF, executing requests to 4, queued requests to 8, protocol batches to 8 items and returned CIDRs to 256. A stalled writer is closed after 5 seconds without progress. Cancellation notifications remain available under request saturation. Up to 64 bounded error or aggregate batch replies (including the active write) use a separate writer queue so an overload reply cannot block cancellation reception; exhausting this queue closes the connection. An incomplete output frame causes connection termination before any later frame can be written. A full range cover is never truncated.
 
 The application logger keeps at most 64 records of at most 512 bytes including LF. It drops whole queued diagnostics under pressure and stops its sink after a 100 ms blocked write; MCP output and shutdown do not depend on a stderr reader.
 
@@ -82,7 +84,7 @@ The experimental local integration is opt-in under component `routeobjects`, ser
 
 ## Distribution and license
 
-Apache-2.0. Third-party licenses and source revisions accompany every prepared archive. The selected four archives have native evidence: macOS ARM64 on 15.8.2, macOS x86-64 on 15.7.9, Linux ARM64 on Ubuntu 24.04 and Linux x86-64 on Ubuntu 24.04.5. macOS 15 remains the minimum; exact 15.0 execution is not claimed. The new macOS CI archives and qualified Linux archives are identified by hash in the [distribution plan](Docs/Pilot-Distribution.md), with complete boundaries in [published-source qualification](Docs/Published-Source-Qualification.md). The selection identifies exact qualified bytes; the installer does not download them automatically. Native Windows, musl, WSL2, protected Hermes, HTTP hosting and MCPB remain outside this pilot.
+Apache-2.0. Third-party licenses and source revisions accompany every prepared archive. The original four maintenance-fork archives have historical native evidence for macOS ARM64 on 15.8.2, macOS x86-64 on 15.7.9, Linux ARM64 on Ubuntu 24.04 and Linux x86-64 on Ubuntu 24.04.5. macOS 15 remains the minimum; exact 15.0 execution is not claimed. The original macOS CI archives and qualified Linux archives are identified by hash in the [distribution plan](Docs/Pilot-Distribution.md), with complete boundaries in [published-source qualification](Docs/Published-Source-Qualification.md). The selection identifies exact qualified bytes; the installer does not download them automatically. Native Windows, musl, WSL2, protected Hermes, HTTP hosting and MCPB remain outside this pilot.
 
 After configuring the selected SDK, build an executable with `python3 Scripts/build-pilot.py build --configuration release`
 before packaging it. A successful explicit build writes a sibling
@@ -97,11 +99,44 @@ build-time candidate status, not live publication or approval state. No
 repackaging or rebuild is needed merely to update documentation. A later change to binary
 bytes would need its own matching provenance and qualification.
 
-Linux distribution builds use `--static-swift-stdlib --linker-strip-all` with the
-Release build command. The latter removes symbols during linking, is restricted
-to Linux Release builds, and is recorded in the build receipt. This keeps the
-qualified executable within NetClaw's 64 MiB import limit without changing bytes
-after the receipt is issued.
+### Packaging for NetClaw on Linux x86-64
+
+Use the opt-in size profile with Swift 6.4.4 and LLD on Ubuntu 24.04 x86-64.
+Start in a configured checkout. Choose a fresh output directory for each archive.
+
+```sh
+python3 Scripts/build-pilot.py build --configuration release \
+  --static-swift-stdlib --linker-strip-all --netclaw-linux-size
+python3 Scripts/archive-pilot.py --platform linux-x86_64 --execution native \
+  --binary .build/release/routeobjects-mcp --netclaw --output artifacts/netclaw
+```
+
+The size profile optimizes for code size, removes unreachable sections, folds
+identical functions when safe and limits the executable's dynamic exports.
+[LLD retains metadata referenced by start/stop symbols](https://lld.llvm.org/ELF/start-stop-gc.html)
+and packs relative relocations. Keep `-z nostart-stop-gc` when linking this
+profile. Verify actual MCP requests as well as `--version`. This build needs a
+glibc loader supporting packed relocations and the system libraries listed by
+`ldd`, including libcurl. The Swift standard library is linked statically.
+The Ubuntu 24.04 x86-64 candidate built with Swift 6.4.4 references
+`GLIBC_2.38` and `GLIBC_ABI_DT_RELR`. Check the version requirements of
+each build with `readelf --version-info` before deploying to another host.
+Build Linux distribution candidates under a neutral path outside a user
+home directory. Stripped binaries can still contain source paths from
+C and C++ dependencies.
+Use ordinary builds on other targets.
+
+The driver records the compiler and linker options. On macOS the Release
+build omits the linker debug map to avoid embedding local paths. Packaging
+clears owner and group names and sets portable file permissions. Review
+each archive for local paths and identifying metadata before publication.
+
+The `--netclaw` archive
+check rejects extracted executables above 67,108,864 bytes. It also verifies
+the archived bytes against the build receipt. Distribute the dependency
+licenses and the checksummed [third-party notices](ThirdPartyNotices/README.md)
+with the binary. Test the extracted binary with the intended installer before
+pinning its SHA-256. Earlier archive checksums apply only to the original builds.
 
 ## Review tooling
 
