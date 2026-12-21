@@ -36,7 +36,7 @@ public enum CommandLineServer {
                 Usage: routeobjects-mcp [--stdio | --help | --version]
                 Four deterministic CIDR tools over local MCP stdio.
                 Server mode reserves stdout for JSON-RPC; diagnostics are JSON lines on stderr.
-                This pilot requires the reviewed RouteObjects SDK maintenance patch.
+                Uses the official MCP Swift SDK 1.0.0.
                 """)
             return
         }
@@ -50,34 +50,29 @@ public enum CommandLineServer {
             await sink.finish()
             exit(64)
         }
-        // A stock SDK build may run contract tests, but cannot silently claim bounded request lifecycle.
-        guard BuildInfo.usesDevelopmentSDK else {
-            logger.error(
-                "patched_sdk_required", metadata: ["sdkBaseline": .string(BuildInfo.sdkBaseline)])
-            await sink.finish()
-            exit(78)
-        }
         let transport = BoundedStdioTransport(logger: Logger(label: "mcp.transport"))
+        let session = PilotTransport(transport)
         do {
-            let server = try await CIDRServer.make(logger: logger)
+            let server = try await CIDRServer.make(logger: logger) { id in await session.isCancelled(id) }
             try await serve(
                 signals: TerminationSignalBridge(),
                 start: {
-                    try await server.start(transport: transport)
+                    try await server.start(transport: session)
                     logger.info(
                         "server_started",
                         metadata: [
                             "version": .string(BuildInfo.version), "sdkBaseline": .string(BuildInfo.sdkBaseline),
                         ])
                 },
-                waitUntilCompleted: { await server.waitUntilCompleted() },
+                waitUntilCompleted: { try await server.waitUntilFinished() },
                 waitUntilInputClosed: { await transport.waitUntilInputClosed() },
                 stop: {
                     // Release blocked I/O before awaiting SDK task cleanup.
-                    await transport.disconnect()
+                    await session.disconnect()
                     await server.stop()
                 })
-            if await transport.terminalFailure != nil {
+            let sessionFailed = await session.failed
+            if await transport.terminalFailure != nil || sessionFailed {
                 logger.error("transport_failed")
                 await sink.finish()
                 exit(1)
@@ -86,7 +81,7 @@ public enum CommandLineServer {
             await sink.finish()
         } catch {
             logger.error("server_failed")
-            await transport.disconnect()
+            await session.disconnect()
             await sink.finish()
             exit(1)
         }
@@ -97,7 +92,7 @@ public enum CommandLineServer {
     static func serve(
         signals: TerminationSignalBridge,
         start: @escaping @Sendable () async throws -> Void,
-        waitUntilCompleted: @escaping @Sendable () async -> Void,
+        waitUntilCompleted: @escaping @Sendable () async throws -> Void,
         waitUntilInputClosed: @escaping @Sendable () async -> Void,
         stop: @escaping @Sendable () async -> Void
     ) async throws {
@@ -107,7 +102,7 @@ public enum CommandLineServer {
                     try Task.checkCancellation()
                     try await signals.start()
                     try await start()
-                    await waitUntilCompleted()
+                    try await waitUntilCompleted()
                     return .success(())
                 } catch { return .failure(error) }
             }

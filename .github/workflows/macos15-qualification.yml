@@ -4,6 +4,11 @@ name: macOS 15 source qualification
 # A pass does not qualify previously built Swift 6.3.3 macOS archives.
 "on":
   workflow_dispatch:
+    inputs:
+      reviewed_revision:
+        description: Full 40-character commit SHA reviewed for this manual run
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -21,18 +26,21 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
-      SOURCE_REVISION: 8595fae93803083b6146d04356b1bd02f0d8bfe0
-      SDK_REVISION: 10cb175661ab095abfc73cf293a0c79af244e61e
+      SOURCE_REVISION: ${{ github.sha }}
+      REVIEWED_REVISION: ${{ inputs.reviewed_revision }}
+      SDK_REVISION: b91d1f08f156dafb5028e59f652b02a2ead029fa
       EXPECTED_ARCH: ${{ matrix.architecture }}
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     defaults:
       run:
         shell: bash
     steps:
-      - name: Check out the reviewed published source
+      - name: Require the reviewed dispatch commit
+        run: test "$REVIEWED_REVISION" = "$SOURCE_REVISION"
+      - name: Check out that exact commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 8595fae93803083b6146d04356b1bd02f0d8bfe0
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Record and enforce native macOS 15 environment
         run: |
@@ -40,7 +48,7 @@ jobs:
           umask 0077
           mkdir -p evidence
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
-          test "$(git rev-parse 'HEAD^{tree}')" = 6dac3e8fa6e7b243084717d10281bad9355f34ae
+          git rev-parse 'HEAD^{tree}' > evidence/source-tree.txt
           test "$(uname -m)" = "$EXPECTED_ARCH"
           test "$(sw_vers -productVersion | cut -d. -f1)" = 15
           translated="$(sysctl -in sysctl.proc_translated 2>/dev/null || true)"
@@ -53,11 +61,11 @@ jobs:
           xcodebuild -version > evidence/xcode.txt
           printf '%s\n' "$SOURCE_REVISION" > evidence/source-revision.txt
           printf '%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" > evidence/runner-image.txt
-          python3 -c 'import re; s=open("evidence/swift.txt").read(); m=re.search(r"Swift version (\d+)\.(\d+)",s); assert m and tuple(map(int,m.groups())) >= (6,2)'
+          python3 -c 'import re; s=open("evidence/swift.txt").read(); m=re.search(r"Swift version (\d+)\.(\d+)(?:\.(\d+))?",s); assert m and tuple(map(int,m.groups("0"))) >= (6,2,3)'
           python3 - <<'PY'
           import hashlib, json, pathlib, subprocess
           paths = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')[:-1]
-          assert len(paths) == 65, len(paths)
+          assert {'SDKSelection.json', 'Package.resolved', 'Tests/Compatibility/test_modern.py'} <= set(paths)
           manifest = {p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() for p in paths}
           pathlib.Path('evidence/source-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
           PY
@@ -81,13 +89,14 @@ jobs:
             python3 Scripts/build-pilot.py build --configuration "$configuration" 2>&1 | tee "evidence/$configuration-build.log"
             cp ".build/$configuration/routeobjects-mcp.build-receipt.json" "evidence/$configuration-build-receipt.json"
             "$RUNNER_TEMP/cidr-validator/bin/python" Tests/Compatibility/test_stdio.py --binary ".build/$configuration/routeobjects-mcp" -v 2>&1 | tee "evidence/$configuration-stdio.log"
+            "$RUNNER_TEMP/cidr-validator/bin/python" Tests/Compatibility/test_modern.py --binary ".build/$configuration/routeobjects-mcp" -v 2>&1 | tee "evidence/$configuration-modern.log"
           done
       - name: Package and test the extracted native archive
         run: |
           set -euo pipefail
           umask 0077
           target="macos-$EXPECTED_ARCH"
-          python3 Scripts/archive-pilot.py --binary .build/release/routeobjects-mcp --platform "$target" --execution native --output artifacts/qualification 2>&1 | tee evidence/archive.log
+          python3 Scripts/archive-pilot.py --binary .build/release/routeobjects-mcp --platform "$target" --execution native --netclaw --output artifacts/qualification 2>&1 | tee evidence/archive.log
           mkdir -p "$RUNNER_TEMP/cidr-extracted" "$RUNNER_TEMP/cidr-runtime-tmp"
           archive="artifacts/qualification/routeobjects-mcp-0.1.0-pilot-$target.tar.gz"
           (cd artifacts/qualification && shasum -a 256 -c "$(basename "$archive").sha256") | tee evidence/archive-checksum.log
@@ -99,30 +108,33 @@ jobs:
           otool -l "$binary" > evidence/load-commands.txt
           # Restricted PATH and network denial do not remove Xcode from the hosted runner.
           env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$RUNNER_TEMP/cidr-runtime-tmp" PYTHONDONTWRITEBYTECODE=1 /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' "$RUNNER_TEMP/cidr-validator/bin/python" Tests/Compatibility/test_stdio.py --binary "$binary" -v 2>&1 | tee evidence/extracted-stdio.log
+          env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$RUNNER_TEMP/cidr-runtime-tmp" PYTHONDONTWRITEBYTECODE=1 /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' "$RUNNER_TEMP/cidr-validator/bin/python" Tests/Compatibility/test_modern.py --binary "$binary" -v 2>&1 | tee evidence/extracted-modern.log
           cp "$RUNNER_TEMP/cidr-extracted/routeobjects-mcp-0.1.0-pilot-$target/BUILD-INFO.json" evidence/
           cp "$RUNNER_TEMP/cidr-extracted/routeobjects-mcp-0.1.0-pilot-$target/BUILD-RECEIPT.json" evidence/
           python3 - "$archive" "$binary" <<'PY'
           import hashlib, json, os, pathlib, re, subprocess, sys
           sys.path.insert(0, 'Scripts')
           from pilot_provenance import sha256, validate_receipt
-          from sdk_selection import load_selection, verify_sdk
+          from sdk_selection import checkout_paths, load_selection, verify_sdk
           root = pathlib.Path.cwd()
           archive, binary = map(pathlib.Path, sys.argv[1:])
           extracted = binary.parent.parent
           target = 'macos-' + os.environ['EXPECTED_ARCH']
           selection = load_selection(root)
-          assert selection['maintenance']['revision'] == os.environ['SDK_REVISION']
+          assert selection['release']['revision'] == os.environ['SDK_REVISION']
+          assert selection['release']['version'] == '1.0.0'
           sdk = verify_sdk(root, selection)
           receipt, receipt_sha = validate_receipt(extracted / 'BUILD-RECEIPT.json', binary, root, sdk, target)
           info = json.loads((extracted / 'BUILD-INFO.json').read_text())
           pins = json.loads((root / 'Package.resolved').read_text())['pins']
-          assert len(pins) == len({p['identity'] for p in pins}) == 9
+          assert len(pins) == len({p['identity'] for p in pins}) == 11
           assert info['dependencies'] == receipt['inputs']['dependencies'] == pins
           assert info['target'] == target and info['executionEvidence'] == 'native'
           assert info['releaseReady'] is False
           assert info['buildReceiptSHA256'] == receipt_sha
           assert info['binarySHA256'] == receipt['binary']['sha256'] == sha256(binary) == sha256(root / '.build/release/routeobjects-mcp')
-          assert 0 < binary.stat().st_size <= 64 * 1024 * 1024
+          assert 0 < binary.stat().st_size == info['binaryBytes'] <= 64 * 1024 * 1024
+          assert info['noticesManifestSHA256'] == sha256(extracted / 'ThirdPartyNotices/SHA256SUMS')
           assert info['sdk']['revision'] == os.environ['SDK_REVISION']
           assert info['sdk']['selectionMode'] == 'pinned' and info['sdk']['uncommittedMaintenancePatch'] is False
           assert info['sourceSHA256'] == receipt['inputs']['application']['sourceSHA256']
@@ -144,23 +156,31 @@ jobs:
               assert expected == actual
               assert all((root / p).read_bytes() == (extracted / p).read_bytes() for p in expected)
           assert {p.name for p in (extracted / 'ThirdPartyLicenses').iterdir()} == {p['identity'] for p in pins}
+          checkouts = checkout_paths(root / '.build', {p['identity']: p for p in pins})
           for pin in pins:
-              dependency = sdk if pin['identity'] == 'swift-sdk' else root / '.build/checkouts' / pin['identity']
+              dependency = checkouts[pin['identity']]
               expected = {p.name: p.read_bytes() for p in dependency.iterdir() if p.is_file() and p.name.lower().startswith(('license', 'notice'))}
               actual = {p.name: p.read_bytes() for p in (extracted / 'ThirdPartyLicenses' / pin['identity']).iterdir() if p.is_file()}
               assert expected and expected == actual, pin['identity']
           load_commands = pathlib.Path('evidence/load-commands.txt').read_text()
           assert re.findall(r'cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (\d+)\s+minos ([\d.]+)', load_commands) == [('1', '15.0')]
           counts = {}
-          expectations = {'tooling': (52, False), 'debug-swift': (39, True), 'release-swift': (39, True), 'debug-stdio': (30, False), 'release-stdio': (30, False), 'extracted-stdio': (30, False)}
-          for name, (count, swift) in expectations.items():
+          # Swift Testing can emit either a single total or one summary per target.
+          swift_targets = [18, 27]
+          expectations = {'tooling': 67, 'debug-swift': sum(swift_targets), 'release-swift': sum(swift_targets)}
+          for build in ('debug', 'release', 'extracted'):
+              expectations[build + '-stdio'] = 30
+              expectations[build + '-modern'] = 9
+          for name, count in expectations.items():
               log = pathlib.Path('evidence/' + name + '.log').read_text()
-              pattern = r'Test run with (\d+) tests in \d+ suites passed' if swift else r'Ran (\d+) tests in '
-              observed = re.findall(pattern, log)
-              assert observed == [str(count)], (name, observed, count)
-              if not swift:
+              if name.endswith('-swift'):
+                  totals = sorted(map(int, re.findall(r'Test run with (\d+) tests in \d+ suites? passed', log)))
+                  assert totals in ([count], swift_targets), (name, totals)
+                  counts[name] = sum(totals)
+              else:
+                  assert re.findall(r'Ran (\d+) tests in ', log) == [str(count)], name
                   assert re.search(r'^OK\s*$', log, re.MULTILINE), name
-              counts[name] = count
+                  counts[name] = count
           summary = {'sourceRevision': os.environ['SOURCE_REVISION'], 'sdkRevision': os.environ['SDK_REVISION'], 'target': target, 'macOSVersion': subprocess.check_output(['sw_vers', '-productVersion'], text=True).strip(), 'archiveSHA256': sha256(archive), 'binarySHA256': sha256(binary), 'buildReceiptSHA256': receipt_sha, 'dependencyCount': len(pins), 'testCounts': counts, 'releaseReady': False, 'scope': 'New native macOS 15 runner archive only; does not qualify earlier archives or exact macOS 15.0 if runner uses a later 15.x patch. Restricted PATH and denied network; Xcode remains installed.'}
           pathlib.Path('evidence/qualification.json').write_text(json.dumps(summary, indent=2) + '\n')
           print(json.dumps(summary, indent=2))
@@ -170,7 +190,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos15-${{ matrix.architecture }}-8595fae-qualification
+          name: macos15-${{ matrix.architecture }}-${{ github.sha }}-qualification
           path: |
             evidence/
             artifacts/qualification/

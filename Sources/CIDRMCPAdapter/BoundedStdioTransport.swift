@@ -29,7 +29,7 @@ public enum StdioFailure: Error, Sendable {
     case system(Int32)
 }
 
-/// A bounded byte transport. Request admission belongs to the SDK's server lifecycle.
+/// A bounded byte transport. PilotTransport handles admission before SDK dispatch.
 public actor BoundedStdioTransport: Transport {
     public nonisolated let logger: Logger
     public static let maximumInputBytes = 16 * 1024
@@ -102,7 +102,7 @@ public actor BoundedStdioTransport: Transport {
         }
     }
 
-    public func send(_ data: Data) async throws {
+    public func send(_ data: Data, options: TransportSendOptions) async throws {
         try Task.checkCancellation()
         guard connected else { throw terminalFailure ?? .disconnected }
         guard data.count < Self.maximumOutputBytes else { throw StdioFailure.outputLimit }

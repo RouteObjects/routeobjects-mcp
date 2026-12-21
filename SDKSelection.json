@@ -1,14 +1,11 @@
 {
-  "schemaVersion": 1,
-  "baseline": {
+  "schemaVersion": 2,
+  "release": {
     "repositoryURL": "https://github.com/modelcontextprotocol/swift-sdk.git",
-    "version": "0.12.1",
-    "revision": "a0ae212ebf6eab5f754c3129608bc5557637e605"
+    "version": "1.0.0",
+    "revision": "b91d1f08f156dafb5028e59f652b02a2ead029fa",
+    "sourceSHA256": "30d2b558dd41e640b31598082f6db953eb76470a4c74384056337f0adebf9868",
+    "lockfileSHA256": "707bd144265bc80a4b5b5c779e967f626e7419a8bc0313760e0085da5e67320f"
   },
-  "maintenance": {
-    "repositoryURL": "https://github.com/RouteObjects/swift-sdk.git",
-    "revision": "10cb175661ab095abfc73cf293a0c79af244e61e",
-    "sourceSHA256": "d4a82bbb1e207cfe598c8e68d1d7831bb00308353fb8a1bdcdab7c58b2f0a9ab",
-    "lockfileSHA256": "9d6586496c8b53f4c5be7c6c80c11472da39567910224b607254e6ea8f9d59dd"
-  }
+  "applicationLockSHA256": "a0e74dd9cec2811bed5892fe98c28da5707f814b2bf407acdba3631ef1ed12e0"
 }

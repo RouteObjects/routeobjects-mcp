@@ -14,16 +14,19 @@ URI = 'routeobjects://routeobjects-mcp/guides/cips-v1'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--node', type=Path, default=ROOT / '.verification/node-v22.23.4-darwin-arm64/bin/node')
+    parser.add_argument('--inspector-package', type=Path,
+                        default=ROOT / '.verification/inspector/node_modules/@modelcontextprotocol/inspector')
     args = parser.parse_args()
     output = args.output.resolve()
-    node = ROOT / '.verification/node-v22.23.4-darwin-arm64/bin/node'
-    package = ROOT / '.verification/inspector/node_modules/@modelcontextprotocol/inspector'
+    node = args.node.resolve()
+    package = args.inspector_package.resolve()
     launcher = package / 'clients/launcher/build/index.js'
     config = output / 'config.json'
     env = environment(output, node)
     results = []
     guide = None
-    for era in ('legacy', 'auto'):
+    for era in ('legacy', 'auto', 'modern'):
         for name, method, flags in (
             ('list', 'resources/list', []),
             ('read', 'resources/read', ['--uri', URI]),
@@ -47,7 +50,7 @@ def main():
                 assert content['uri'] == URI and content['mimeType'] == 'text/markdown'
                 assert len(content['text'].encode()) == resource['size']
                 assert 'draft-munro-cips-00' in content['text']
-                # CHANGE: Both negotiation modes must deliver the identical complete bundled text.
+                # CHANGE: All negotiation modes must deliver the identical complete bundled text.
                 if guide is not None:
                     assert content['text'] == guide
                 guide = content['text']
