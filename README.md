@@ -5,6 +5,19 @@
 
 RouteObjects MCP provides explicit networking operations for AI agents. The initial pilot offers four local, deterministic IPv4/IPv6 tools backed by [`swift-cidr`](https://github.com/RouteObjects/swift-cidr). It keeps bare addresses, addresses carrying prefix context, and canonical networks distinct. Additional RouteObjects capabilities will be introduced through separately defined tool contracts.
 
+## Foundational principle
+
+> **Probabilistic reasoning, deterministic network engineering, and human authority.**
+
+An AI agent can interpret a question and explain the result. RouteObjects MCP
+performs the calculation from explicit inputs. The network operator sets the
+intent and decides how to act.
+
+For example, `cidr_contains` can determine whether an IP address falls within
+a network. The operator decides whether to allow traffic from that address.
+
+## Pilot status
+
 **Experimental 0.1.0 pilot.** This checkout selects the [official MCP Swift SDK 1.0.0](https://github.com/modelcontextprotocol/swift-sdk/releases/tag/1.0.0) at [`b91d1f0`](https://github.com/modelcontextprotocol/swift-sdk/commit/b91d1f08f156dafb5028e59f652b02a2ead029fa). The [migration notes](Docs/Swift-SDK-1.0.md) describe stdio admission, legacy negotiation and stateless July 2026 requests. The four tools, result envelopes and offline guide retain their pilot contracts.
 
 The [previous distribution plan](Docs/Pilot-Distribution.md) and [published-pin verification](Docs/Publication-Preparation.md#published-sdk-pin-verification) cover application `8595fae`, built against the 0.12.1-based maintenance fork. Those hashes and native archive results apply only to that build. See [repository releases](https://github.com/RouteObjects/routeobjects-mcp/releases) for published artifacts.
